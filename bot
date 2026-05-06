@@ -1,0 +1,359 @@
+import asyncio
+from aiogram import Bot, Dispatcher, types, F
+from aiogram.filters import CommandStart
+from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+
+TOKEN = "6067567112:AAHV9pcq7WpruXZLDcmXHlPeqyhLNig-Sf4"
+
+bot = Bot(token=TOKEN)
+dp = Dispatcher()
+
+# ---------- СОСТОЯНИЯ ----------
+waiting_for_id = set()
+waiting_for_promo = set()
+
+user_ids = {}
+user_last_message = {}
+
+# ---------- ТАЙМЕРЫ ----------
+id_timers = {}
+payment_timers = {}
+
+ID_TIMEOUT = 20 * 60
+PAYMENT_TIMEOUT = 30 * 60
+
+# ---------- КНОПКИ ----------
+
+def kb_start():
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="Продолжить", callback_data="continue")]
+    ])
+
+def kb_main():
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="💳 Оплатить", callback_data="pay")],
+        [InlineKeyboardButton(text="🎁 У меня есть промокод", callback_data="promo")],
+        [InlineKeyboardButton(text="⬅️ Назад", callback_data="start")]
+    ])
+
+def kb_pay():
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🔗 Оплатить по ссылке", url="https://goo.su/usZh9z")],
+        [InlineKeyboardButton(text="💳 Перевод на карту", callback_data="card")],
+        [InlineKeyboardButton(text="⬅️ Назад", callback_data="menu")]
+    ])
+
+def kb_card():
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="✅ Проверить оплату", callback_data="paid")],
+        [InlineKeyboardButton(text="⬅️ Назад", callback_data="pay")]
+    ])
+
+def kb_retry():
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🔄 Проверить ещё раз", callback_data="paid")],
+        [InlineKeyboardButton(text="⬅️ Назад", callback_data="pay")]
+    ])
+
+# ---------- ТАЙМЕРЫ ----------
+
+async def id_timeout(uid, chat_id):
+    await asyncio.sleep(ID_TIMEOUT)
+    if uid in waiting_for_id:
+        waiting_for_id.discard(uid)
+        try:
+            await bot.edit_message_text(
+                chat_id=chat_id,
+                message_id=user_last_message[uid],
+                text="⏰ Время вышло. Начните заново.",
+                reply_markup=kb_start()
+            )
+        except:
+            pass
+
+async def payment_timeout(uid, chat_id):
+    await asyncio.sleep(PAYMENT_TIMEOUT)
+    if uid in payment_timers:
+        try:
+            await bot.edit_message_text(
+                chat_id=chat_id,
+                message_id=user_last_message[uid],
+                text="⏰ Время на оплату истекло.",
+                reply_markup=kb_start()
+            )
+        except:
+            pass
+        payment_timers.pop(uid, None)
+
+# ---------- СТАРТ ----------
+
+@dp.message(CommandStart())
+@dp.message(~F.from_user.id.in_(waiting_for_id) & ~F.from_user.id.in_(waiting_for_promo))
+async def start(message: types.Message):
+    uid = message.from_user.id
+
+    user = message.from_user
+    user_name = user.first_name if user and user.first_name else "пользователь"
+
+    msg = await message.answer(
+        f"""Здравствуйте, {user_name}!
+
+Это специализированный БОТ, с помощью которого можно снять БАН в игре Standoff 2.
+
+У нас имеется доступ к клиентским файлам игры (в том числе к файлу, отвечающему за заблокированных пользователей).
+
+После оплаты услуги, БОТ автоматически уберет Ваш аккаунт из БАН-листа и Вы сможете продолжить играть без дальнейших блокировок. Весь игровой процесс (голда, инвентарь, ранг, клан и т.д.) останется!
+
+Для этого Вам нужно знать свой ID в игре.
+
+Если у Вас есть какие-либо вопросы или проблемы, пишите в тех. поддержку: @banCodeAdmin
+""",
+        reply_markup=kb_start()
+    )
+
+    user_last_message[uid] = msg.message_id
+
+# ---------- ПРОДОЛЖИТЬ ----------
+
+@dp.callback_query(F.data == "continue")
+async def cont(callback: types.CallbackQuery):
+    uid = callback.from_user.id
+
+    waiting_for_id.add(uid)
+
+    try:
+        msg = await callback.message.edit_text(
+            "Для того, чтобы я нашел аккаунт в БАН-листе, отправьте Ваш ID в игре (только цифры)\n\nБудьте внимательны, если ошибиться с цифрами, то можно потратить попытку снятия бана на несуществующий или чужой аккаунт.\n\n⏳ У Вас есть 20 минут",
+            reply_markup=InlineKeyboardMarkup(
+                inline_keyboard=[[InlineKeyboardButton(text="⬅️ Назад", callback_data="start")]]
+            )
+        )
+    except:
+        await callback.answer()
+        return
+
+    user_last_message[uid] = msg.message_id
+
+    if uid in id_timers:
+        id_timers[uid].cancel()
+
+    id_timers[uid] = asyncio.create_task(
+        id_timeout(uid, callback.message.chat.id)
+    )
+
+    await callback.answer()
+
+# ---------- ВВОД ID ----------
+
+@dp.message(F.from_user.id.in_(waiting_for_id))
+async def handle_id(message: types.Message):
+    uid = message.from_user.id
+    text = message.text.strip()
+
+    if text.isdigit():
+        user_ids[uid] = text
+        waiting_for_id.discard(uid)
+
+        if uid in id_timers:
+            id_timers[uid].cancel()
+
+        # удаляем сообщение пользователя
+        await message.delete()
+
+        # удаляем прошлое сообщение бота
+        try:
+            await bot.delete_message(message.chat.id, user_last_message[uid])
+        except:
+            pass
+
+        # ⏳ сообщение загрузки
+        loading_msg = await message.answer("⏳ Происходит поиск вашего аккаунта по ID. \nЭто займет некоторое время. \nНе выходите из чата...")
+
+        # пауза 5 секунд
+        await asyncio.sleep(30)
+
+        # удаляем загрузку
+        try:
+            await bot.delete_message(message.chat.id, loading_msg.message_id)
+        except:
+            pass
+
+        # финальный экран
+        msg = await message.answer(
+            f"Отлично! Ваш ID <b>{text}</b> был успешно добавлен в очередь. Теперь осталось оплатить услугу разбана.\n\nВыберите действие:",
+            reply_markup=kb_main(),
+            parse_mode="HTML"
+        )
+
+        user_last_message[uid] = msg.message_id
+
+    else:
+        await message.answer("❗ Только цифры")
+
+# ---------- ПРОМО ----------
+
+@dp.callback_query(F.data == "promo")
+async def promo(callback: types.CallbackQuery):
+    uid = callback.from_user.id
+    waiting_for_promo.add(uid)
+
+    try:
+        msg = await callback.message.edit_text(
+            "Введите промокод:",
+            reply_markup=InlineKeyboardMarkup(
+                inline_keyboard=[[InlineKeyboardButton(text="⬅️ Назад", callback_data="menu")]]
+            )
+        )
+    except:
+        await callback.answer()
+        return
+
+    user_last_message[uid] = msg.message_id
+    await callback.answer()
+
+@dp.message(F.from_user.id.in_(waiting_for_promo))
+async def promo_input(message: types.Message):
+    uid = message.from_user.id
+    waiting_for_promo.discard(uid)
+
+    await message.delete()
+
+    try:
+        await bot.delete_message(message.chat.id, user_last_message[uid])
+    except:
+        pass
+
+    msg = await message.answer(
+        "❌ Промокод не найден",
+        reply_markup=kb_main()
+    )
+
+    user_last_message[uid] = msg.message_id
+
+# ---------- ОПЛАТА ----------
+
+@dp.callback_query(F.data == "pay")
+async def pay(callback: types.CallbackQuery):
+    try:
+        await callback.message.edit_text(
+            "💳 Выберите способ оплаты:",
+            reply_markup=kb_pay()
+        )
+    except Exception as e:
+        print("PAY ERROR:", e)
+
+    await callback.answer()
+
+# ---------- КАРТА ----------
+
+@dp.callback_query(F.data == "card")
+async def card(callback: types.CallbackQuery):
+    uid = callback.from_user.id
+
+    text = f"""💳 Оплата
+
+🆔 <b>{user_ids.get(uid)}</b>
+⏰ Время на оплату: 30 минут
+💰 Итоговая сумма: <code>350</code> ₽ 
+
+Номер карты для перевода: 
+<code>2204 1201 1278 8001</code> 👈 нажмите для копирования 
+
+Откройте любое банковское приложение и осуществите перевод точной суммы по указанной карте."""
+
+    try:
+        msg = await callback.message.edit_text(
+            text,
+            reply_markup=kb_card(),
+            parse_mode="HTML"
+        )
+    except:
+        await callback.answer()
+        return
+
+    user_last_message[uid] = msg.message_id
+
+    if uid in payment_timers:
+        payment_timers[uid].cancel()
+
+    payment_timers[uid] = asyncio.create_task(
+        payment_timeout(uid, callback.message.chat.id)
+    )
+
+    await callback.answer()
+
+# ---------- ПРОВЕРКА ----------
+
+@dp.callback_query(F.data == "paid")
+async def paid(callback: types.CallbackQuery):
+    try:
+        await callback.message.edit_text("⏳ Проверка...")
+    except:
+        pass
+
+    await asyncio.sleep(2)
+
+    try:
+        await callback.message.edit_text(
+            "❌ Оплата не найдена или ещё не прошла! Если Вы пополнили счёт, то попробуйте проверить оплату через 5 минут. \nВ случае проблемы, можно написать в тех.поддержку - @banCodeAdmin",
+            reply_markup=kb_retry()
+        )
+    except:
+        pass
+
+    await callback.answer()
+
+# ---------- НАЗАД ----------
+
+@dp.callback_query(F.data == "start")
+async def back_start(callback: types.CallbackQuery):
+    uid = callback.from_user.id
+
+    waiting_for_id.discard(uid)
+    waiting_for_promo.discard(uid)
+
+    if uid in id_timers:
+        id_timers[uid].cancel()
+
+    if uid in payment_timers:
+        payment_timers[uid].cancel()
+
+    try:
+        msg = await callback.message.edit_text(
+            "Здравствуйте!\n\nЭто специализированный БОТ, с помощью которого можно снять БАН в игре Standoff 2.\n\nУ нас имеется доступ к клиентским файлам игры (в том числе к файлу, отвечающему за заблокированных пользователей).\n\nПосле оплаты услуги, БОТ автоматически уберет Ваш аккаунт из БАН-листа и Вы сможете продолжить играть без дальнейших блокировок. Весь игровой процесс (голда, инвентарь, ранг, клан и т.д.) останется!\n\nДля этого Вам нужно знать свой ID в игре.\n\nЕсли у Вас есть какие-либо вопросы или проблемы, пишите в тех. поддержку: @banCodeAdmin",
+            reply_markup=kb_start()
+        )
+        user_last_message[uid] = msg.message_id
+    except:
+        pass
+
+    await callback.answer()
+
+@dp.callback_query(F.data == "menu")
+async def back_menu(callback: types.CallbackQuery):
+    uid = callback.from_user.id
+
+    if uid in payment_timers:
+        payment_timers[uid].cancel()
+
+    try:
+        msg = await callback.message.edit_text(
+            f"Ваш ID <b>{user_ids.get(uid)}</b> до сих пор висит в очереди на снятие бана. \nОсталось только оплатить услугу. \n\nВыберите действие:",
+            reply_markup=kb_main(),
+            parse_mode="HTML"
+        )
+        user_last_message[uid] = msg.message_id
+    except:
+        pass
+
+    await callback.answer()
+
+# ---------- ЗАПУСК ----------
+
+async def main():
+    await bot.delete_webhook(drop_pending_updates=True)
+    print("Бот запущен")
+    await dp.start_polling(bot)
+
+if __name__ == "__main__":
+    asyncio.run(main())
