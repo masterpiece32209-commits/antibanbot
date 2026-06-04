@@ -214,19 +214,53 @@ async def promo(callback: types.CallbackQuery):
 @dp.message(F.from_user.id.in_(waiting_for_promo))
 async def promo_input(message: types.Message):
     uid = message.from_user.id
+    promo = message.text.strip()
+
     waiting_for_promo.discard(uid)
 
-    await message.delete()
+    try:
+        await message.delete()
+    except:
+        pass
 
     try:
         await bot.delete_message(message.chat.id, user_last_message[uid])
     except:
         pass
 
-    msg = await message.answer(
-        "❌ Промокод не найден",
-        reply_markup=kb_main()
-    )
+    if promo.upper() == "ANTIBAN1000":
+
+        kb_used_promo = InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    InlineKeyboardButton(
+                        text="🎁 Участвовать в розыгрыше промокода",
+                        url="https://www.youtube.com/"
+                    )
+                ],
+                [
+                    InlineKeyboardButton(
+                        text="⬅️ Назад",
+                        callback_data="menu"
+                    )
+                ]
+            ]
+        )
+
+        msg = await message.answer(
+            "❌ Промокод ANTIBAN1000 уже полностью израсходован [1000/1000]\n\n"
+            "Чтобы получить новый промокод, необходимо выполнить условия:\n"
+            "1.Подписаться на канал\n"
+            "2.Поставить лайк на видео\n"
+            "3.Написать любой комментарий\n",
+            reply_markup=kb_used_promo
+        )
+
+    else:
+        msg = await message.answer(
+            "❌ Промокод не найден",
+            reply_markup=kb_main()
+        )
 
     user_last_message[uid] = msg.message_id
 
